@@ -20,18 +20,17 @@ import { QuestionsModule } from './questions/questions.module';
 import { QuizSubmissionsModule } from './submission/submission.module';
 import { AiModule } from './ai/ai.module';
 import { CacheModule } from '@nestjs/cache-manager';
-import KeyvRedis from '@keyv/redis';
 import { ThrottlerModule, ThrottlerGuard, seconds } from '@nestjs/throttler';
-import { ThrottlerStorageRedisService } from '@nest-lab/throttler-storage-redis';
 import { APP_GUARD } from '@nestjs/core';
-import Redis from 'ioredis';
+import { createResilientRedisStore } from './common/cache/resilient-cache';
+import { ResilientThrottlerStorage } from './common/throttler/resilient-throttler-storage';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
     CacheModule.registerAsync({
       isGlobal: true,
       useFactory: () => ({
-        stores: [new KeyvRedis(process.env.REDIS_URL)],
+        stores: createResilientRedisStore(process.env.REDIS_URL),
       }),
     }),
     ThrottlerModule.forRoot({
@@ -40,9 +39,7 @@ import Redis from 'ioredis';
         { name: 'medium', ttl: seconds(10), limit: 20 }, // 20 req/10s
         { name: 'long', ttl: seconds(60), limit: 100 }, // 100 req/min
       ],
-      storage: new ThrottlerStorageRedisService(
-        new Redis(process.env.REDIS_URL),
-      ),
+      storage: new ResilientThrottlerStorage(process.env.REDIS_URL),
     }),
     AuthenticationModule,
     PrismaModule,

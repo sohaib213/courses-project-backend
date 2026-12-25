@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Inject,
   Injectable,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { CreateCourseDto } from './dto/create-course.dto';
@@ -17,6 +18,7 @@ import type { Cache } from 'cache-manager';
 
 @Injectable()
 export class CoursesService {
+  private readonly logger = new Logger(CoursesService.name);
   defaultURL = CourseCoverURL;
 
   constructor(
@@ -24,6 +26,29 @@ export class CoursesService {
     private readonly prisma: PrismaService,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
   ) {}
+
+  private async safeCacheGet<T>(key: string): Promise<T | undefined> {
+    try {
+      return await this.cacheManager.get<T>(key);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Cache GET failed for "${key}", bypassing: ${message}`);
+      return undefined;
+    }
+  }
+
+  private async safeCacheSet(
+    key: string,
+    value: unknown,
+    ttl: number,
+  ): Promise<void> {
+    try {
+      await this.cacheManager.set(key, value, ttl);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Cache SET failed for "${key}", bypassing: ${message}`);
+    }
+  }
 
   async create(
     createCourseDto: CreateCourseDto,
@@ -91,7 +116,7 @@ export class CoursesService {
 
     if (currentUserId) {
       const userCacheKey = `user:${currentUserId}:data`;
-      let userData = await this.cacheManager.get<{
+      let userData = await this.safeCacheGet<{
         type: user_type;
         enrollments: string[];
       }>(userCacheKey);
@@ -116,7 +141,7 @@ export class CoursesService {
           };
 
           // Cache for 5 minutes
-          await this.cacheManager.set(userCacheKey, userData, 5 * 60 * 1000);
+          await this.safeCacheSet(userCacheKey, userData, 5 * 60 * 1000);
         }
       }
 
@@ -180,7 +205,7 @@ export class CoursesService {
     }
 
     if (!currentUserId) {
-      const cached = await this.cacheManager.get(baseCacheKey);
+      const cached = await this.safeCacheGet(baseCacheKey);
       if (cached) {
         return cached;
       }
@@ -224,7 +249,7 @@ export class CoursesService {
     };
 
     if (!currentUserId) {
-      await this.cacheManager.set(baseCacheKey, result, 60 * 1000);
+      await this.safeCacheSet(baseCacheKey, result, 60 * 1000);
     }
 
     return result;

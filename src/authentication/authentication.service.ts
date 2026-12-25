@@ -6,6 +6,7 @@ import {
   Inject,
   Injectable,
   InternalServerErrorException,
+  Logger,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -23,6 +24,7 @@ import { ResetPasswordDto } from './dto/resetPassword.dto';
 import { CompleteProfileDto } from './dto/complete_profile.dto';
 import { CartService } from 'src/cart/cart.service';
 import { JwtPayload } from 'src/common/interfaces/jwtPayload';
+import { Cron } from '@nestjs/schedule';
 
 export enum ProviderType {
   LOCAL = 'local',
@@ -32,6 +34,7 @@ export enum ProviderType {
 @Injectable()
 export class AuthenticationService {
   private readonly saltOrRounds = 10;
+  private readonly logger = new Logger(AuthenticationService.name);
 
   constructor(
     private readonly prisma: PrismaService,
@@ -417,5 +420,74 @@ export class AuthenticationService {
       }>
     >`SELECT nextval('username_seq')`;
     return `user${result[0].nextval}`;
+  }
+
+  async deleteExpiredUnverifiedUsers(hours: number = 24) {
+    const expiredBefore = new Date(Date.now() - hours * 60 * 60 * 1000);
+
+    return this.prisma.$transaction(async (tx) => {
+      const expiredUsers = await tx.users.findMany({
+        where: {
+          provider: ProviderType.LOCAL,
+          createdat: {
+            lt: expiredBefore,
+          },
+          local_credentials: {
+            email_verified: false,
+          },
+        },
+        select: {
+          id: true,
+        },
+      });
+
+      const userIds = expiredUsers.map((user) => user.id);
+
+      if (userIds.length === 0) {
+        return 0;
+      }
+
+      await tx.cart_items.deleteMany({
+        where: {
+          carts: {
+            user_id: {
+              in: userIds,
+            },
+          },
+        },
+      });
+
+      await tx.carts.deleteMany({
+        where: {
+          user_id: {
+            in: userIds,
+          },
+        },
+      });
+
+      await tx.local_credentials.deleteMany({
+        where: {
+          user_id: {
+            in: userIds,
+          },
+        },
+      });
+
+      const deletedUsers = await tx.users.deleteMany({
+        where: {
+          id: {
+            in: userIds,
+          },
+        },
+      });
+
+      return deletedUsers.count;
+    });
+  }
+
+  @Cron('0 0 * * *')
+  async handleExpiredUnverifiedUsersCleanup() {
+    const deletedCount = await this.deleteExpiredUnverifiedUsers();
+    this.logger.log(`Deleted ${deletedCount} unverified users older than 24h`);
   }
 }
